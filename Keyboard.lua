@@ -16,6 +16,7 @@ local UNLOCKED_GLOW_PULSE_SECONDS = 0.8
 local WHITE_COLOR = { 1, 1, 1 }
 local CORNER_FADE_PER_SECOND = 5
 local LOCKED_BUTTON_ALPHA = 0.35
+local DEFAULT_POSITION = { point = "BOTTOM", x = 0, y = 180 }
 
 -- Below half size the keys and their labels become unreadable.
 ns.MIN_SCALE = 0.5
@@ -70,11 +71,12 @@ function Keyboard:Init()
 
     self.caps, self.capsByToken, self.visibleCount = {}, {}, 0
 
-    self:RestorePosition()
     ns.db.scale = Clamp(ns.db.scale, ns.MIN_SCALE, ns.MAX_SCALE)
     self:SetScale(ns.db.scale)
     self:EnableKeyListener()
     self:Layout()
+    self:UpgradeSavedPosition()
+    self:RestorePosition()
     self:SetShown(ns.db.shown)
 end
 
@@ -450,29 +452,51 @@ function Keyboard:RefreshCooldowns()
     end
 end
 
+-- Edit Mode moves frames regardless of KeyBar's lock, like it does Blizzard's own.
 function Keyboard:StartDragging()
-    if ns.db.locked or ns.BlockedInCombat() then return end
+    if ns.db.locked and not EditModeManagerFrame:IsEditModeActive() then return end
+    if ns.BlockedInCombat() then return end
     self:StartMoving()
 end
 
 function Keyboard:StopDragging()
     self:StopMovingOrSizing()
+    -- KeyBar saves its own position; the client's layout cache would store it in screen pixels.
+    self:SetUserPlaced(false)
     self:SavePosition()
 end
 
+-- Older versions saved { point, relativePoint, x, y } in the frame's own units.
+function Keyboard:UpgradeSavedPosition()
+    local legacy = ns.db.position
+    if not (legacy and legacy[1]) then return end
+    self:SetPoint(legacy[1], UIParent, legacy[2], legacy[3], legacy[4])
+    self:SavePosition()
+end
+
+local function NearestEdge(low, high, extent, lowEdge, highEdge)
+    local center = (low + high) / 2
+    if center < extent / 3 then return lowEdge, low end
+    if center > extent * 2 / 3 then return highEdge, high - extent end
+    return "", center - extent / 2
+end
+
+-- Saved like Blizzard's frames, from the nearest screen edge in UI units, so it holds across resolution and UI scale
+-- changes. Point offsets are in the frame's own scaled units, hence the conversions by the keyboard's scale.
 function Keyboard:SavePosition()
-    local point, _, relativePoint, x, y = self:GetPoint()
-    ns.db.position = { point, relativePoint, x, y }
+    local scale = self:GetScale()
+    local width, height = UIParent:GetSize()
+    local horizontal, x = NearestEdge(self:GetLeft() * scale, self:GetRight() * scale, width, "LEFT", "RIGHT")
+    local vertical, y = NearestEdge(self:GetBottom() * scale, self:GetTop() * scale, height, "BOTTOM", "TOP")
+    local point = vertical .. horizontal
+    ns.db.position = { point = point ~= "" and point or "CENTER", x = x, y = y }
 end
 
 function Keyboard:RestorePosition()
-    local position = ns.db.position
+    local position = ns.db.position or DEFAULT_POSITION
+    local scale = self:GetScale()
     self:ClearAllPoints()
-    if not position then
-        return self:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, 180)
-    end
-    local point, relativePoint, x, y = unpack(position)
-    self:SetPoint(point, UIParent, relativePoint, x, y)
+    self:SetPoint(position.point, UIParent, position.point, position.x / scale, position.y / scale)
 end
 
 function Keyboard:SetVisible(shown)

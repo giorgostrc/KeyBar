@@ -228,6 +228,7 @@ local function Start()
     KeyBarDB = ApplyDefaults(KeyBarDB or {}, DEFAULTS)
     ns.db = KeyBarDB
     Keyboard:Init()
+    ns.EditMode:Init()
 
     local events = CreateFrame("Frame")
     for event in pairs(EVENT_HANDLERS) do

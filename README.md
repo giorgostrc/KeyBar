@@ -20,6 +20,8 @@ Copy this folder into your Forever client's `Interface\AddOns` folder, as `Inter
 - Consumables (potions, food, bandages, ...) show how many you carry in that corner instead, and grey out when you have none.
 - Spells bound straight to a key no longer get the spellbook's "not on your action bars" highlight.
 - Move the frame by its title bar or border. The keyboard can't be moved, resized or hidden in combat.
+- In Blizzard's Edit Mode the keyboard shows (even if hidden) with Edit Mode's blue highlight; drag it anywhere to move it, lock or not. Its position is saved straight away, not with Edit Mode's layouts.
+- Like Blizzard's frames, the keyboard keeps its distance to the nearest screen edge (or the centre) and follows the UI scale, so it stays in place across resolutions and UI scale changes.
 - Skins: Minimal (default; flat and see-through), Classic (tooltip frame), Blizzard (bronze, like Blizzard's windows) and Gilded (Blizzard dialog frame, gold edges). Every skin keeps the window the same size. The title bar can be hidden; with it hidden, drag the frame's edge to move it.
 - Hover the keyboard to reveal move, scale, lock, game controls and settings icons in its top-right corner. Drag the move icon to reposition; drag the scale grip left or right to resize (50%–200%, top-left corner stays put). Settings: layout (QWERTY/QWERTZ/AZERTY/UK), size (Full/TKL/75/65/60), rows, scale, lock.
 - `/keybar` toggles the frame. `/keybar help` lists every command.
@@ -57,6 +59,7 @@ WoW names keys by the character your OS layout produces. Run `/keybar keytest`, 
 | `Bindings.lua` | Turns a key into an icon or label, plus its cooldown and tooltip |
 | `Keycap.lua` | One key: a Blizzard action button on a keycap, with its click, drag and right-click handling |
 | `Keyboard.lua` | Main frame: layout, layer switching and latching, press highlights |
+| `EditMode.lua` | Shows, highlights and drags the keyboard while Blizzard's Edit Mode is open |
 | `ControlsList.lua` | Searchable game controls list, grouped like the Key Bindings menu |
 | `Editing.lua` | Action-bar style binding: drop, pick up, held game controls, key menu |
 | `Skins.lua` | Minimal, Classic, Blizzard and Gilded looks |

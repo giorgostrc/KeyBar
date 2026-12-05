@@ -12,6 +12,7 @@ Skins.lua
 Bindings.lua
 Keycap.lua
 Keyboard.lua
+EditMode.lua
 ControlsList.lua
 Editing.lua
 Spellbook.lua
