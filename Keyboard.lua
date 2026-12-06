@@ -38,13 +38,6 @@ local MOUSE_TOKENS = {
     Button5 = "BUTTON5",
 }
 
--- The keys are secure buttons, so the keyboard can't be moved, resized, shown or hidden in combat.
-function ns.BlockedInCombat()
-    if not InCombatLockdown() then return false end
-    UIErrorsFrame:AddMessage(ERR_NOT_IN_COMBAT, 1, 0.1, 0.1)
-    return true
-end
-
 local Keyboard = CreateFrame("Frame", "KeyBarFrame", UIParent, "BackdropTemplate")
 Keyboard:Hide()
 -- Modifiers clicked on the board stay active until clicked again, so a layer can be edited hands-free.
@@ -60,6 +53,8 @@ function Keyboard:Init()
     self:SetScript("OnDragStop", self.StopDragging)
     self:SetScript("OnShow", self.OnShow)
     self:SetScript("OnHide", self.OnHide)
+    -- Only PLAYER_REGEN_ENABLED is registered, while click actions wait for combat to end.
+    self:SetScript("OnEvent", self.UpdateClickActions)
 
     self.Title = self:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     self.Title:SetText(addonName)
@@ -69,7 +64,7 @@ function Keyboard:Init()
     self.KeyListener = CreateFrame("Frame", nil, self)
     self.KeyListener:SetScript("OnKeyDown", function(_, key) self:OnKeyDown(key) end)
 
-    self.caps, self.capsByToken, self.visibleCount = {}, {}, 0
+    self.caps, self.capsByToken, self.iconCaps, self.visibleCount = {}, {}, {}, 0
 
     ns.db.scale = Clamp(ns.db.scale, ns.MIN_SCALE, ns.MAX_SCALE)
     self:SetScale(ns.db.scale)
@@ -95,7 +90,7 @@ function Keyboard:OnKeyDown(key)
         self.KeyListener:SetPropagateKeyboardInput(true)
     end
     if ns.keytest then ns.Print("key token: " .. key) end
-    if MODIFIER_TOKENS[key] then return end
+    if MODIFIER_TOKENS[key] or not self.capsByToken[key] then return end
     self:SetTokenPressed(key, true)
     C_Timer.After(PRESS_FLASH_SECONDS, function() self:SetTokenPressed(key, false) end)
 end
@@ -193,7 +188,7 @@ function Keyboard:CreateCornerControls()
     corner.Lock = CreateCornerButton(self, "Interface\\Buttons\\LockButton-Unlocked-Up",
         function() return ns.db.locked and "Unlock keys and position" or "Lock keys and position" end)
     corner.Lock:SetFrameLevel(corner:GetFrameLevel())
-    corner.Lock:SetScript("OnClick", function() self:SetLocked(not ns.db.locked) end)
+    corner.Lock:SetScript("OnClick", function() self:ToggleLocked() end)
     corner.Lock:SetPoint("RIGHT", corner)
     corner.Lock.Glow = CreateUnlockedGlow(corner.Lock)
 
@@ -202,7 +197,7 @@ function Keyboard:CreateCornerControls()
     corner.Settings:SetPoint("RIGHT", corner.Lock, "LEFT", -CORNER_BUTTON_GAP, 0)
 
     corner.Controls = CreateCornerButton(corner, "Interface\\Icons\\INV_Misc_Book_09", function() return "Game controls" end)
-    corner.Controls:SetScript("OnClick", function() ns.ControlsList:SetShown(not ns.ControlsList:IsShown()) end)
+    corner.Controls:SetScript("OnClick", function() ns.ControlsList:Toggle() end)
     corner.Controls:SetPoint("RIGHT", corner.Settings, "LEFT", -CORNER_BUTTON_GAP, 0)
 
     corner.Scale = CreateCornerButton(corner, "Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up", LockedTooltip("drag left or right to scale"))
@@ -232,6 +227,10 @@ function Keyboard:SetLocked(locked)
     ns.db.locked = locked
     self:UpdateLockButton()
     self:UpdateClickActions()
+end
+
+function Keyboard:ToggleLocked()
+    self:SetLocked(not ns.db.locked)
 end
 
 -- Move and scale dim while locked so it's clear they're inactive; unlocked, the padlock glows.
@@ -303,6 +302,7 @@ end
 
 -- Rescales within the safe range while keeping the top-left corner where it is on screen.
 function Keyboard:SetClampedScale(scale)
+    if ns.BlockedInCombat() then return end
     local left, top = self:GetLeft(), self:GetTop()
     ns.db.scale = Clamp(scale, ns.MIN_SCALE, ns.MAX_SCALE)
     if not left then return self:SetScale(ns.db.scale) end
@@ -335,9 +335,7 @@ function Keyboard:ApplySkin()
         self.Corner:SetPoint("RIGHT", self, "TOPRIGHT", -padding, 0)
     end
     for _, button in ipairs(self.Corner.Buttons) do
-        button:SetBackdrop(skin.key.backdrop)
-        button:SetBackdropColor(unpack(skin.key.background))
-        button:SetBackdropBorderColor(unpack(skin.key.border))
+        ns.ApplyKeySkin(button, skin)
         local icon = button:GetNormalTexture()
         icon:SetDesaturated(skin.monochromeIcons)
         icon:SetVertexColor(unpack(skin.monochromeIcons and skin.key.label or WHITE_COLOR))
@@ -347,6 +345,18 @@ function Keyboard:ApplySkin()
         cap:ApplySkin(skin)
     end
     ns.ControlsList:ApplySkin(skin)
+end
+
+function Keyboard:SetOption(field, value)
+    if ns.BlockedInCombat() then return end
+    ns.db[field] = value
+    self:Layout()
+end
+
+function Keyboard:ToggleRow(row)
+    if ns.BlockedInCombat() then return end
+    ns.db.rows[row] = not ns.db.rows[row]
+    self:Layout()
 end
 
 function Keyboard:Layout()
@@ -359,7 +369,7 @@ function Keyboard:Layout()
 
     for _, def in ipairs(defs) do
         local y = rowY[def.row]
-        if y and (def.group ~= "numpad" or ns.db.rows.numpad) then
+        if y and (not def.group or ns.db.rows[def.group]) then
             count = count + 1
             self.caps[count] = self.caps[count] or ns.CreateKeycap(self.Board, count)
             local cap = self.caps[count]
@@ -381,19 +391,31 @@ function Keyboard:Layout()
     self.visibleCount = count
     self.Board:SetSize(width * UNIT, height * UNIT)
     self:SetSize(width * UNIT - KEY_GAP + 2 * padding, height * UNIT - KEY_GAP + self.boardTop + padding)
+    self:RefreshBindings()
+end
+
+function Keyboard:RefreshBindings()
     self:Refresh()
     self:UpdateClickActions()
 end
 
--- Bind changes during combat are applied once combat ends.
-function Keyboard:UpdateClickActions()
-    if InCombatLockdown() then
-        self.clickActionsPending = true
-        return
+-- The bind each click layer casts: its own modifiers plus the latched ones.
+function Keyboard:LayerBindPrefixes()
+    local prefixes = {}
+    for index, layer in ipairs(ns.LAYERS) do
+        prefixes[index] = ns.ModifierPrefix(ns.CombineModifiers(layer, self.latched))
     end
-    self.clickActionsPending = false
+    return prefixes
+end
+
+-- A hidden keyboard can't be clicked, so it catches up when shown. Changes during combat wait for it to end.
+function Keyboard:UpdateClickActions()
+    if not self:IsShown() then return end
+    if InCombatLockdown() then return self:RegisterEvent("PLAYER_REGEN_ENABLED") end
+    self:UnregisterEvent("PLAYER_REGEN_ENABLED")
+    local bindPrefixes = self:LayerBindPrefixes()
     for i = 1, self.visibleCount do
-        self.caps[i]:UpdateClickActions(self.latched)
+        self.caps[i]:UpdateClickActions(bindPrefixes)
     end
 end
 
@@ -401,37 +423,27 @@ end
 function Keyboard:ToggleLatch(modifier)
     if ns.BlockedInCombat() then return end
     self.latched[modifier] = not self.latched[modifier] or nil
-    self:Refresh()
-    self:UpdateClickActions()
+    self:RefreshBindings()
 end
 
-function Keyboard:ActiveModifiers()
-    return ns.CombineModifiers(ns.CurrentModifiers(), self.latched)
-end
-
+-- Only keys showing an icon have usability and cooldowns to keep up to date.
 function Keyboard:Refresh()
     if not self:IsShown() then return end
-    local mods = self:ActiveModifiers()
+    local held = { ALT = IsAltKeyDown(), CTRL = IsControlKeyDown(), SHIFT = IsShiftKeyDown() }
+    local mods = ns.CombineModifiers(held, self.latched)
     local prefix = ns.ModifierPrefix(mods)
 
+    wipe(self.iconCaps)
     for i = 1, self.visibleCount do
         local cap = self.caps[i]
-        local def = cap.def
-        if def.modifier then
-            cap:ShowModifier(mods[def.modifier])
-        elseif not def.token then
-            cap:ShowBinding(nil, nil, false)
-        else
-            local bindKey = prefix .. def.token
-            local effectiveKey, isFallback = ns.EffectiveKey(bindKey, def.token)
-            cap:ShowBinding(bindKey, ns.ResolveBinding(effectiveKey), isFallback)
-        end
+        cap:ShowLayer(mods, prefix)
+        if cap:HasIcon() then table.insert(self.iconCaps, cap) end
     end
 end
 
 -- Range has no event that's safe to share with Blizzard's bars, so it's polled while the keyboard is visible.
 function Keyboard:OnShow()
-    self:Refresh()
+    self:RefreshBindings()
     self.usabilityTicker = C_Timer.NewTicker(USABILITY_POLL_SECONDS, function() self:RefreshUsability() end)
 end
 
@@ -440,15 +452,15 @@ function Keyboard:OnHide()
 end
 
 function Keyboard:RefreshUsability()
-    for i = 1, self.visibleCount do
-        self.caps[i]:UpdateUsability()
+    for _, cap in ipairs(self.iconCaps) do
+        cap:UpdateUsability()
     end
 end
 
 function Keyboard:RefreshCooldowns()
     if not self:IsShown() then return end
-    for i = 1, self.visibleCount do
-        self.caps[i]:UpdateCooldown()
+    for _, cap in ipairs(self.iconCaps) do
+        cap:UpdateCooldown()
     end
 end
 
@@ -490,6 +502,12 @@ function Keyboard:SavePosition()
     local vertical, y = NearestEdge(self:GetBottom() * scale, self:GetTop() * scale, height, "BOTTOM", "TOP")
     local point = vertical .. horizontal
     ns.db.position = { point = point ~= "" and point or "CENTER", x = x, y = y }
+end
+
+function Keyboard:ResetPosition()
+    if ns.BlockedInCombat() then return end
+    ns.db.position = nil
+    self:RestorePosition()
 end
 
 function Keyboard:RestorePosition()

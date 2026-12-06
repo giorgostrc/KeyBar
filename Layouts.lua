@@ -5,12 +5,12 @@ local function Key(token, label, w, h)
 end
 
 -- "CTRL" -> "Ctrl"
-function ns.ModifierLabel(modifier)
+local function ModifierLabel(modifier)
     return modifier:sub(1, 1) .. modifier:sub(2):lower()
 end
 
 local function Modifier(token, modifier, w)
-    local key = Key(token, ns.ModifierLabel(modifier), w)
+    local key = Key(token, ModifierLabel(modifier), w)
     key.modifier = modifier
     return key
 end
@@ -189,7 +189,7 @@ function ns.BuildKeyboard(localeId, formId)
     main.fn, main.space, main.mouse = form.fn, form.space, MOUSE
 
     local keys = {}
-    PlaceBlock(main, 0, "main", keys)
+    PlaceBlock(main, 0, nil, keys)
     for _, extra in ipairs(form.extras) do
         PlaceBlock(extra.rows, extra.x, extra.group, keys)
     end

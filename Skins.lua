@@ -122,6 +122,12 @@ function ns.CurrentSkin()
     return SKINS[ns.db.skin]
 end
 
+function ns.ApplyKeySkin(frame, skin)
+    frame:SetBackdrop(skin.key.backdrop)
+    frame:SetBackdropColor(unpack(skin.key.background))
+    frame:SetBackdropBorderColor(unpack(skin.key.border))
+end
+
 -- backgroundAlpha overrides the skin's background opacity, e.g. to keep a text list readable.
 function ns.ApplyFrameSkin(frame, skin, backgroundAlpha)
     local r, g, b, a = unpack(skin.frame.background)

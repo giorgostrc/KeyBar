@@ -35,13 +35,13 @@ local function ShowRowTooltip(row)
     local element = row.element
     if element.header then return end
     GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
-    GameTooltip:SetText(element.name)
+    GameTooltip_SetTitle(GameTooltip, element.name)
     local key1, key2 = GetBindingKey(element.command)
-    GameTooltip:AddLine(key1 and table.concat({ key1, key2 }, ", ") or "Unbound", 0.6, 0.6, 0.6)
+    GameTooltip_AddColoredLine(GameTooltip, key1 and table.concat({ key1, key2 }, ", ") or NOT_BOUND, GRAY_FONT_COLOR)
     local targetKey = ControlsList.targetKey
     local hint = targetKey and ("Click to bind to %s."):format(GetBindingText(targetKey))
         or "Drag onto a key, or click to pick up."
-    GameTooltip:AddLine(hint, 1, 0.82, 0, true)
+    GameTooltip_AddNormalLine(GameTooltip, hint, true)
     GameTooltip:Show()
 end
 
@@ -212,4 +212,8 @@ end
 
 function ControlsList:SetShown(shown)
     self:Panel():SetShown(shown)
+end
+
+function ControlsList:Toggle()
+    self:SetShown(not self:IsShown())
 end

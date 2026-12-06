@@ -55,6 +55,7 @@ WoW names keys by the character your OS layout produces. Run `/keybar keytest`, 
 
 | File | Role |
 |---|---|
+| `Util.lua` | Chat and error messages, combat guards |
 | `Layouts.lua` | Key geometry per layout and size, in key units |
 | `Bindings.lua` | Turns a key into an icon or label, plus its cooldown and tooltip |
 | `Keycap.lua` | One key: a Blizzard action button on a keycap, with its click, drag and right-click handling |

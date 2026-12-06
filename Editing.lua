@@ -3,20 +3,14 @@ local _, ns = ...
 local FOLLOWER_ICON_SIZE = 20
 local FOLLOWER_OFFSET_X, FOLLOWER_OFFSET_Y = 14, 4
 
--- GetCursorInfo() returns (type, info1, info2, info3); each binder receives the key plus those infos.
-local CURSOR_BINDERS = {
-    spell = function(key, _, _, spellID)
-        SetBindingSpell(key, C_Spell.GetSpellName(spellID))
-    end,
-    item = function(key, itemID)
-        SetBindingItem(key, C_Item.GetItemNameByID(itemID))
-    end,
-    macro = function(key, macroIndex)
-        SetBindingMacro(key, (GetMacroInfo(macroIndex)))
-    end,
-    mount = function(key, mountID)
+-- GetCursorInfo() returns (type, info1, info2, info3); each turns those infos into the command to bind.
+local CURSOR_COMMANDS = {
+    spell = function(_, _, spellID) return "SPELL " .. C_Spell.GetSpellName(spellID) end,
+    item = function(itemID) return "ITEM " .. C_Item.GetItemNameByID(itemID) end,
+    macro = function(macroIndex) return "MACRO " .. GetMacroInfo(macroIndex) end,
+    mount = function(mountID)
         local _, spellID = C_MountJournal.GetMountInfoByID(mountID)
-        SetBindingSpell(key, C_Spell.GetSpellName(spellID))
+        return "SPELL " .. C_Spell.GetSpellName(spellID)
     end,
 }
 
@@ -31,17 +25,19 @@ local COMMAND_BINDERS = {
     SPELL = SetBindingSpell,
     ITEM = SetBindingItem,
     MACRO = SetBindingMacro,
-    CLICK = function(key, target)
-        local button, mouseButton = target:match("^(.+):(.+)$")
-        SetBindingClick(key, button, mouseButton)
-    end,
+    CLICK = function(key, target) SetBindingClick(key, ns.ParseClickTarget(target)) end,
 }
 
-local function BindCommand(key, command)
-    local verb, payload = ns.ParseCommand(command)
+-- Every edit goes through here and lands in the character's binding set straight away; nil clears the key.
+local function SetKeyCommand(key, command)
+    local verb, payload = ns.ParseCommand(command or "")
     local binder = verb and COMMAND_BINDERS[verb]
-    if binder then return binder(key, payload) end
-    SetBinding(key, command)
+    if binder then
+        binder(key, payload)
+    else
+        SetBinding(key, command)
+    end
+    ns.SaveCharacterBindings()
 end
 
 -- Keys are edited like Blizzard's action bars: drop or click what's on the cursor onto a key, drag a key to
@@ -57,7 +53,7 @@ end
 function Editing:CanEdit()
     if ns.BlockedInCombat() then return false end
     if not ns.db.locked then return true end
-    UIErrorsFrame:AddMessage("KeyBar is locked.", 1, 0.1, 0.1)
+    ns.ShowError("KeyBar is locked.")
     return false
 end
 
@@ -68,36 +64,35 @@ end
 function Editing:PlaceOnKey(key)
     if not self:CanEdit() then return end
     local previous = GetBindingAction(key)
-    if not self:BindHeld(key) then return end
-    ns.SaveCharacterBindings()
+    local command = self:TakeHeld()
+    if not command then return end
+    SetKeyCommand(key, command)
     self:PickUpCommand(previous)
 end
 
-function Editing:BindHeld(key)
+-- Takes the held control or the cursor's contents as a command; nil when what's held can't be bound.
+function Editing:TakeHeld()
     local held = self.heldCommand
     if held then
         self:Release()
-        BindCommand(key, held)
-        return true
+        return held
     end
 
     local cursorType, info1, info2, info3 = GetCursorInfo()
-    local binder = CURSOR_BINDERS[cursorType]
-    if not binder then
+    local toCommand = CURSOR_COMMANDS[cursorType]
+    if not toCommand then
         ns.Print(("Can't bind a %s to a key."):format(tostring(cursorType)))
-        return false
+        return nil
     end
     ClearCursor()
-    binder(key, info1, info2, info3)
-    return true
+    return toCommand(info1, info2, info3)
 end
 
 function Editing:PickUpKey(key)
     if not self:IsUnlocked() then return end
     local command = GetBindingAction(key)
     if command == "" then return end
-    SetBinding(key)
-    ns.SaveCharacterBindings()
+    SetKeyCommand(key, nil)
     self:PickUpCommand(command)
 end
 
@@ -118,21 +113,19 @@ end
 
 function Editing:BindControl(key, command)
     if not self:CanEdit() then return end
-    BindCommand(key, command)
-    ns.SaveCharacterBindings()
+    SetKeyCommand(key, command)
 end
 
 function Editing:ClearKey(key)
     if not self:CanEdit() then return end
-    SetBinding(key)
-    ns.SaveCharacterBindings()
+    SetKeyCommand(key, nil)
 end
 
 -- A held control dragged off its key or list row lands where the mouse is released.
 function Editing:FinishDrag()
     if not self.heldCommand then return end
     local target = GetMouseFoci()[1]
-    if ns.keycaps[target] and target.bindKey then self:PlaceOnKey(target.bindKey) end
+    if target and target.isKeycap and target.bindKey then self:PlaceOnKey(target.bindKey) end
 end
 
 function Editing:Hold(command)
@@ -160,7 +153,8 @@ end
 -- Clicking anywhere but a key drops a held control, like clicking off an action dragged from a bar.
 function Editing:OnGlobalMouseDown()
     if not self.heldCommand then return end
-    if ns.keycaps[GetMouseFoci()[1]] then return end
+    local target = GetMouseFoci()[1]
+    if target and target.isKeycap then return end
     self:Release()
 end
 

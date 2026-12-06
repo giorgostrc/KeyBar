@@ -24,8 +24,7 @@ local ICON_TINTS = {
 }
 local KEY_LABEL_OUT_OF_RANGE = { 1, 0.1, 0.1 }
 
-local KeycapMixin = {}
-ns.keycaps = {}
+local KeycapMixin = { isKeycap = true }
 
 function ns.CreateKeycap(parent, index)
     local name = "KeyBarKey" .. index
@@ -86,21 +85,25 @@ function ns.CreateKeycap(parent, index)
     cap:SetScript("OnDragStart", cap.OnDragStart)
     cap:SetScript("OnDragStop", function() ns.Editing:FinishDrag() end)
 
-    ns.keycaps[cap] = true
+    cap.clickActions = {}
+    for index in ipairs(ns.LAYERS) do
+        cap.clickActions[index] = {}
+    end
     cap:ApplySkin(ns.CurrentSkin())
     return cap
 end
 
 function KeycapMixin:ApplySkin(skin)
     self.skin = skin
-    self:SetBackdrop(skin.key.backdrop)
-    self:SetBackdropColor(unpack(skin.key.background))
+    self.usabilityState = nil
+    ns.ApplyKeySkin(self, skin)
     self.Art:GetNormalTexture():SetAlpha(skin.buttonArt and 1 or 0)
     self:UpdateBorder()
 end
 
 function KeycapMixin:SetKeyDef(def, width, height)
     self.def = def
+    self.fittedText = nil
     self:SetSize(width, height)
     self.KeyLabel:SetText(def.label)
     local artScale = (math.min(width, height) - ICON_INSET) / self.artSize
@@ -132,6 +135,19 @@ end
 local function IconName(binding)
     local field = NAMED_KINDS[binding.kind]
     return field and binding[field] or ""
+end
+
+-- Shows what the key does on the layer picked by the active modifiers and their bind prefix ("SHIFT-").
+function KeycapMixin:ShowLayer(mods, bindPrefix)
+    local def = self.def
+    if def.modifier or not def.token then return self:ShowBinding(nil, nil, false, mods[def.modifier]) end
+    local bindKey = bindPrefix .. def.token
+    local _, isFallback, command = ns.EffectiveKey(bindKey, def.token)
+    self:ShowBinding(bindKey, command ~= "" and ns.ResolveCommand(command) or nil, isFallback)
+end
+
+function KeycapMixin:HasIcon()
+    return self.Art.icon:IsShown()
 end
 
 function KeycapMixin:ShowBinding(bindKey, binding, isFallback, modifierActive)
@@ -178,13 +194,17 @@ function KeycapMixin:UpdateCornerLabel(binding)
 end
 
 function KeycapMixin:UpdateUsability()
-    local state = self.Art.icon:IsShown() and ns.UsabilityState(self.binding) or "usable"
+    local state = self:HasIcon() and ns.UsabilityState(self.binding) or "usable"
+    if state == self.usabilityState then return end
+    self.usabilityState = state
     self.Art.icon:SetVertexColor(unpack(ICON_TINTS[state]))
     self.KeyLabel:SetTextColor(unpack(state == "outOfRange" and KEY_LABEL_OUT_OF_RANGE or self.skin.key.label))
 end
 
 -- Shrinks the font until the label fits; a single word wider than the key may break mid-word as a last resort.
 function KeycapMixin:FitCommandLabel(text)
+    if text == self.fittedText then return end
+    self.fittedText = text
     local label = self.CommandLabel
     local font, _, flags = GameFontHighlightSmall:GetFont()
     label:SetNonSpaceWrap(false)
@@ -196,12 +216,8 @@ function KeycapMixin:FitCommandLabel(text)
     label:SetNonSpaceWrap(true)
 end
 
-function KeycapMixin:ShowModifier(active)
-    self:ShowBinding(nil, nil, false, active)
-end
-
 function KeycapMixin:UpdateCooldown()
-    if not self.Art.icon:IsShown() then return self.Art.cooldown:Clear() end
+    if not self:HasIcon() then return self.Art.cooldown:Clear() end
     ns.UpdateCooldown(self.Art.cooldown, self.binding)
 end
 
@@ -222,8 +238,8 @@ end
 local function ShowModifierTooltip(cap)
     local latched = ns.Keyboard.latched[cap.def.modifier]
     GameTooltip:SetOwner(cap, "ANCHOR_RIGHT")
-    GameTooltip:SetText(cap.def.label)
-    GameTooltip:AddLine(latched and "Click to release this layer." or "Click to keep this layer shown.", 1, 1, 1)
+    GameTooltip_SetTitle(GameTooltip, cap.def.label)
+    GameTooltip_AddHighlightLine(GameTooltip, latched and "Click to release this layer." or "Click to keep this layer shown.")
     GameTooltip:Show()
 end
 
@@ -246,7 +262,7 @@ function KeycapMixin:OnClickFinished(_, down)
 end
 
 function KeycapMixin:OnPostClick()
-    if self.placingHeld then self:UpdateClickActions(ns.Keyboard.latched) end
+    if self.placingHeld then self:UpdateClickActions(ns.Keyboard:LayerBindPrefixes()) end
 end
 
 function KeycapMixin:OnMouseUp(button)
@@ -263,21 +279,27 @@ function KeycapMixin:OnDragStart()
     if self.bindKey then ns.Editing:PickUpKey(self.bindKey) end
 end
 
-local CLICK_FIELDS = { "spell", "item", "macro", "macrotext", "action", "clickbutton" }
-
-local function SetLayerClickAction(cap, layer, actionType, field, value)
-    local attributePrefix = ns.ModifierPrefix(layer):lower()
-    cap:SetAttribute(attributePrefix .. "type", actionType)
-    for _, name in ipairs(CLICK_FIELDS) do
-        cap:SetAttribute(attributePrefix .. name, name == field and value or nil)
-    end
+-- Secure attribute prefixes per layer, matching the modifiers held at click time ("shift-", "alt-ctrl-", ...).
+local LAYER_ATTRIBUTE_PREFIXES = {}
+for index, layer in ipairs(ns.LAYERS) do
+    LAYER_ATTRIBUTE_PREFIXES[index] = ns.ModifierPrefix(layer):lower()
 end
 
--- Secure buttons pick attributes by the modifiers held at click time ("shift-type", "alt-ctrl-spell", ...),
--- so every layer is configured up front and clicking keeps working in combat. Latched modifiers join the
--- held ones, so a click casts what the key shows.
+-- Every secure attribute write is costly, so a layer is only rewritten when its action changed.
+local function SetLayerClickAction(cap, index, actionType, field, value)
+    local applied = cap.clickActions[index]
+    if applied.type == actionType and applied.field == field and applied.value == value then return end
+    local prefix = LAYER_ATTRIBUTE_PREFIXES[index]
+    if applied.field and applied.field ~= field then cap:SetAttribute(prefix .. applied.field, nil) end
+    cap:SetAttribute(prefix .. "type", actionType)
+    if field then cap:SetAttribute(prefix .. field, value) end
+    applied.type, applied.field, applied.value = actionType, field, value
+end
+
+-- Every layer is configured up front, so clicking keeps working in combat. bindPrefixes holds the bind each
+-- layer casts, latched modifiers included, so a click casts what the key shows.
 -- While unlocked, mouse clicks cast on release: a press that turns into a drag picks the bind up without casting it.
-function KeycapMixin:UpdateClickActions(latched)
+function KeycapMixin:UpdateClickActions(bindPrefixes)
     if ns.db.locked then
         self:SetAttribute("useOnKeyDown", nil)
     else
@@ -285,14 +307,13 @@ function KeycapMixin:UpdateClickActions(latched)
     end
     local token = self.def.token
     if not token or self.def.modifier then return self:ClearClickActions() end
-    for _, layer in ipairs(ns.LAYERS) do
-        local bindPrefix = ns.ModifierPrefix(ns.CombineModifiers(layer, latched))
-        SetLayerClickAction(self, layer, ns.ClickAction(bindPrefix .. token, token))
+    for index, bindPrefix in ipairs(bindPrefixes) do
+        SetLayerClickAction(self, index, ns.ClickAction(bindPrefix .. token, token))
     end
 end
 
 function KeycapMixin:ClearClickActions()
-    for _, layer in ipairs(ns.LAYERS) do
-        SetLayerClickAction(self, layer)
+    for index in ipairs(LAYER_ATTRIBUTE_PREFIXES) do
+        SetLayerClickAction(self, index)
     end
 end

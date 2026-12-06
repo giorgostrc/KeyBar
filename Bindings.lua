@@ -157,6 +157,12 @@ function ns.ParseCommand(command)
     return verb, payload, buttonPrefix, buttonIndex
 end
 
+-- A CLICK payload reads "FrameName:MouseButton"; the mouse button is optional.
+function ns.ParseClickTarget(target)
+    local frameName, mouseButton = target:match("^([^:]+):?(.*)$")
+    return frameName, mouseButton ~= "" and mouseButton or "LeftButton"
+end
+
 -- Spells the character doesn't know resolve to nil, so the key shows the spell's name as text.
 local PAYLOAD_RESOLVERS = {
     SPELL = function(spell)
@@ -174,16 +180,11 @@ local PAYLOAD_RESOLVERS = {
         local _, icon = GetMacroInfo(index)
         return { kind = "macro", value = index, icon = icon }
     end,
-    -- The target reads "FrameName:MouseButton".
     CLICK = function(target)
-        local button = _G[target:match("^[^:]+")]
+        local button = _G[(ns.ParseClickTarget(target))]
         return button and FromActionSlot(button.action)
     end,
 }
-
-function ns.CurrentModifiers()
-    return { ALT = IsAltKeyDown(), CTRL = IsControlKeyDown(), SHIFT = IsShiftKeyDown() }
-end
 
 function ns.ModifierPrefix(mods)
     local prefix = ""
@@ -247,14 +248,20 @@ local function LowerRank(spellID)
     if rank and highestRank and rank < highestRank then return rank, highestRank end
 end
 
--- Resolves a full key ("SHIFT-Q") to { kind, value, icon, label }, or nil when unbound.
-function ns.ResolveBinding(key)
-    local command = GetBindingAction(key, true)
-    if command == "" then return nil end
-    return ns.ResolveCommand(command)
+-- Spells, items and game controls only change with the events that clear the cache. Macros follow conditions
+-- (stance, modifiers, target), and bar buttons and clicks follow what's on the bar, so they resolve every time.
+local UNCACHED_VERBS = { MACRO = true, CLICK = true }
+local bindingCache = {}
+
+function ns.ClearBindingCache()
+    wipe(bindingCache)
 end
 
+-- Resolves a binding command to { kind, value, icon, label, ... }.
 function ns.ResolveCommand(command)
+    local cached = bindingCache[command]
+    if cached then return cached end
+
     local verb, payload, buttonPrefix, buttonIndex = ns.ParseCommand(command)
     local payloadResolver = verb and PAYLOAD_RESOLVERS[verb]
     local buttonResolver = buttonPrefix and BUTTON_RESOLVERS[buttonPrefix]
@@ -270,13 +277,15 @@ function ns.ResolveCommand(command)
     binding.arrow = COMMAND_ARROWS[command]
     binding.rank, binding.highestRank = LowerRank(BindingSpellID(binding))
     binding.count = ConsumableCount(binding)
+    if not (buttonPrefix or UNCACHED_VERBS[verb]) then bindingCache[command] = binding end
     return binding
 end
 
--- An unbound modifier layer falls back to the base key. Returns (key whose bind applies, isFallback).
+-- An unbound modifier layer falls back to the base key. Returns (key whose bind applies, isFallback, its command).
 function ns.EffectiveKey(key, baseKey)
-    if key == baseKey or GetBindingAction(key, true) ~= "" then return key, false end
-    return baseKey, true
+    local command = GetBindingAction(key, true)
+    if command ~= "" or key == baseKey then return key, false, command end
+    return baseKey, true, GetBindingAction(baseKey, true)
 end
 
 -- Verb -> secure action type, which is also the attribute holding the payload.
@@ -302,12 +311,9 @@ end
 
 -- Returns (type, attribute, value) for a secure click that does what the key does, or nil for game controls.
 function ns.ClickAction(key, baseKey)
-    local command = GetBindingAction((ns.EffectiveKey(key, baseKey)), true)
+    local command = select(3, ns.EffectiveKey(key, baseKey))
     local verb, payload, buttonPrefix, buttonIndex = ns.ParseCommand(command)
-    if verb == "CLICK" then
-        local frameName, mouseButton = payload:match("^([^:]+):?(.*)$")
-        return "macro", "macrotext", KeyPressMacro(frameName, mouseButton ~= "" and mouseButton or "LeftButton")
-    end
+    if verb == "CLICK" then return "macro", "macrotext", KeyPressMacro(ns.ParseClickTarget(payload)) end
 
     local actionType = verb and PAYLOAD_CLICK_TYPES[verb]
     if actionType then return actionType, actionType, payload end
@@ -317,11 +323,8 @@ function ns.ClickAction(key, baseKey)
 end
 
 local function ApplyDuration(cooldown, duration)
-    if duration then
-        cooldown:SetCooldownFromDurationObject(duration, true)
-    else
-        cooldown:Clear()
-    end
+    if not duration then return cooldown:Clear() end
+    cooldown:SetCooldownFromDurationObject(duration, true)
 end
 
 -- Duration objects let the Cooldown widget draw secret (combat-restricted) values without Lua reading them.
@@ -344,11 +347,8 @@ local COOLDOWN_UPDATERS = {
 
 function ns.UpdateCooldown(cooldown, binding)
     local updater = COOLDOWN_UPDATERS[binding.kind]
-    if updater then
-        updater(cooldown, binding.value)
-    else
-        cooldown:Clear()
-    end
+    if not updater then return cooldown:Clear() end
+    updater(cooldown, binding.value)
 end
 
 -- Each check returns (isUsable, notEnoughPower, inRange); inRange is nil when the range doesn't apply or there's no target.
@@ -392,8 +392,8 @@ local TOOLTIP_SETTERS = {
 function ns.ShowBindingTooltip(owner, key, binding, isFallback)
     GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
     if not binding then
-        GameTooltip:SetText("Unbound")
-        GameTooltip:AddLine(key, 0.6, 0.6, 0.6)
+        GameTooltip_SetTitle(GameTooltip, NOT_BOUND)
+        GameTooltip_AddColoredLine(GameTooltip, key, GRAY_FONT_COLOR)
         return GameTooltip:Show()
     end
 
@@ -401,17 +401,17 @@ function ns.ShowBindingTooltip(owner, key, binding, isFallback)
     if setter then
         setter(GameTooltip, binding.value)
     else
-        GameTooltip:SetText(binding.name)
+        GameTooltip_SetTitle(GameTooltip, binding.name)
     end
-    GameTooltip:AddLine(key, 0.6, 0.6, 0.6)
+    GameTooltip_AddColoredLine(GameTooltip, key, GRAY_FONT_COLOR)
     if binding.highestRank then
-        GameTooltip:AddLine(("Highest known: Rank %d"):format(binding.highestRank), 0.6, 0.6, 0.6)
+        GameTooltip_AddColoredLine(GameTooltip, ("Highest known: Rank %d"):format(binding.highestRank), GRAY_FONT_COLOR)
     end
     if binding.kind == "command" and not (binding.icon or binding.atlas) then
-        GameTooltip:AddLine(binding.command, 0.45, 0.45, 0.45)
+        GameTooltip_AddDisabledLine(GameTooltip, binding.command)
     end
     if isFallback then
-        GameTooltip:AddLine("Not bound on this layer: the base key fires instead.", 1, 0.82, 0, true)
+        GameTooltip_AddNormalLine(GameTooltip, "Not bound on this layer: the base key fires instead.", true)
     end
     GameTooltip:Show()
 end

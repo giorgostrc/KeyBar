@@ -3,11 +3,7 @@ local _, ns = ...
 -- Every character keeps its own WoW binding set. Its first login with KeyBar asks where that set starts;
 -- after that KeyBar never changes it on its own.
 
-local DIALOG_WIDTH = 440
-local DIALOG_BUTTON_WIDTH = 190
-local DIALOG_PADDING = 18
-
-local DIALOG_TEXT = [[How should %s's keybinds start?
+local START_DIALOG_TEXT = [[How should %s's keybinds start?
 
 |cffffd200Keep current binds|r: this character's own binds, or else the account's binds without other characters' spells, items and macros.
 
@@ -42,8 +38,12 @@ local function MoveBinding(command, key)
     SetBinding(key, command)
 end
 
-local function LoadKeyBarDefaults()
+local function LoadWoWDefaults()
     LoadBindings(Enum.BindingSet.Default)
+end
+
+local function LoadKeyBarDefaults()
+    LoadWoWDefaults()
     for _, prefix in ipairs(DEFAULTS_CLEARED_PREFIXES) do
         for _, key in ipairs(DEFAULTS_CLEARED_KEYS) do
             SetBinding(prefix .. key)
@@ -65,7 +65,7 @@ local CharacterBinds = { variablesLoaded = false, done = false }
 ns.CharacterBinds = CharacterBinds
 
 function CharacterBinds:Start(loadStartingBinds)
-    if self.startDialog then self.startDialog:Hide() end
+    StaticPopup_Hide("KEYBAR_START_BINDS")
     loadStartingBinds()
     ns.SaveCharacterBindings()
     ns.db.setUpCharacters[UnitGUID("player")] = true
@@ -74,49 +74,32 @@ end
 -- Runs once per session, after keybinds have loaded (VARIABLES_LOADED) and outside combat.
 function CharacterBinds:TryRun()
     if self.done or not (self.variablesLoaded and ns.db) then return end
-    if InCombatLockdown() then
-        return EventUtil.RegisterOnceFrameEventAndCallback("PLAYER_REGEN_ENABLED", function() self:TryRun() end)
-    end
     self.done = true
-    if not ns.db.setUpCharacters[UnitGUID("player")] then
-        self:ShowStartDialog()
+    ns.RunOutOfCombat(function()
+        if ns.db.setUpCharacters[UnitGUID("player")] then return end
+        StaticPopup_Show("KEYBAR_START_BINDS", UnitName("player"))
+    end)
+end
+
+-- A choice is required: Escape doesn't close it, and in combat a click keeps it open.
+local function StartWith(loadStartingBinds)
+    return function()
+        if ns.BlockedInCombat() then return true end
+        CharacterBinds:Start(loadStartingBinds)
     end
 end
 
-function CharacterBinds:ShowStartDialog()
-    local dialog = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
-    self.startDialog = dialog
-    ns.ApplyFrameSkin(dialog, ns.CurrentSkin(), 0.95)
-    dialog:SetFrameStrata("DIALOG")
-    dialog:SetPoint("CENTER", 0, 120)
-    dialog:SetWidth(DIALOG_WIDTH)
-    dialog:EnableMouse(true)
-
-    local text = dialog:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    -- A fixed width, rather than left and right anchors, lets the height be measured before the first layout.
-    text:SetPoint("TOPLEFT", DIALOG_PADDING, -DIALOG_PADDING)
-    text:SetWidth(DIALOG_WIDTH - 2 * DIALOG_PADDING)
-    text:SetJustifyH("LEFT")
-    text:SetText(DIALOG_TEXT:format(UnitName("player")))
-    dialog:SetHeight(text:GetStringHeight() + 76)
-
-    local function AddChoice(label, loadStartingBinds, offsetX)
-        local button = CreateFrame("Button", nil, dialog, "UIPanelButtonTemplate")
-        button:SetSize(DIALOG_BUTTON_WIDTH, 24)
-        button:SetPoint("BOTTOM", offsetX, 18)
-        button:SetText(label)
-        button:SetScript("OnClick", function()
-            if ns.BlockedInCombat() then return end
-            self:Start(loadStartingBinds)
-        end)
-    end
-    AddChoice("Keep current binds", KeepCurrentBinds, -(DIALOG_BUTTON_WIDTH / 2 + 6))
-    AddChoice("KeyBar defaults", LoadKeyBarDefaults, DIALOG_BUTTON_WIDTH / 2 + 6)
-end
-
-local function LoadWoWDefaults()
-    LoadBindings(Enum.BindingSet.Default)
-end
+StaticPopupDialogs.KEYBAR_START_BINDS = {
+    text = START_DIALOG_TEXT,
+    button1 = "Keep current binds",
+    button2 = "KeyBar defaults",
+    selectCallbackByIndex = true,
+    OnButton1 = StartWith(KeepCurrentBinds),
+    OnButton2 = StartWith(LoadKeyBarDefaults),
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = false,
+}
 
 CharacterBinds.RESET_OPTIONS = {
     { name = "KeyBar defaults", load = LoadKeyBarDefaults },
