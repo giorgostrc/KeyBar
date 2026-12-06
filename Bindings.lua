@@ -387,6 +387,13 @@ local TOOLTIP_SETTERS = {
     item = function(tooltip, itemID) tooltip:SetItemByID(itemID) end,
     stance = function(tooltip, index) tooltip:SetShapeshift(index) end,
     pet = function(tooltip, index) tooltip:SetPetAction(index) end,
+    macro = function(tooltip, macroIndex)
+        local spellID = GetMacroSpell(macroIndex)
+        if spellID then return tooltip:SetSpellByID(spellID) end
+        local _, itemLink = GetMacroItem(macroIndex)
+        if itemLink then return tooltip:SetHyperlink(itemLink) end
+        GameTooltip_SetTitle(tooltip, (GetMacroInfo(macroIndex)))
+    end,
 }
 
 function ns.ShowBindingTooltip(owner, key, binding, isFallback)
