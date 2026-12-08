@@ -189,7 +189,7 @@ function KeycapMixin:UpdateCornerLabel(binding)
         label:SetText(binding.count)
         return label:SetTextColor(unpack(COUNT_COLOR))
     end
-    label:SetText(binding and binding.rank and ("R" .. binding.rank) or "")
+    label:SetText(binding and binding.highestRank and ("R" .. binding.rank) or "")
     label:SetTextColor(unpack(RANK_COLOR))
 end
 

@@ -238,14 +238,15 @@ local function ConsumableCount(binding)
     return C_Item.GetItemCount(itemID, false, true)
 end
 
--- Returns (rank, highestRank) when the spell is a lower rank than the highest known; nil otherwise.
+-- Returns (rank, highestRank): the spell's rank, and the highest known rank only when it is higher.
 -- Looking a spell up by name yields the highest rank the character knows.
-local function LowerRank(spellID)
-    local name = spellID and C_Spell.GetSpellName(spellID)
-    local highest = name and C_Spell.GetSpellInfo(name)
-    if not highest or highest.spellID == spellID then return nil end
-    local rank, highestRank = RankNumber(spellID), RankNumber(highest.spellID)
-    if rank and highestRank and rank < highestRank then return rank, highestRank end
+local function SpellRanks(spellID)
+    local rank = spellID and RankNumber(spellID)
+    if not rank then return nil end
+    local highest = C_Spell.GetSpellInfo(C_Spell.GetSpellName(spellID))
+    local highestRank = highest and RankNumber(highest.spellID)
+    if highestRank and highestRank > rank then return rank, highestRank end
+    return rank
 end
 
 -- Spells, items and game controls only change with the events that clear the cache. Macros follow conditions
@@ -275,7 +276,7 @@ function ns.ResolveCommand(command)
     binding.command = command
     binding.label = DisplayLabel(command, name, buttonPrefix, buttonIndex)
     binding.arrow = COMMAND_ARROWS[command]
-    binding.rank, binding.highestRank = LowerRank(BindingSpellID(binding))
+    binding.rank, binding.highestRank = SpellRanks(BindingSpellID(binding))
     binding.count = ConsumableCount(binding)
     if not (buttonPrefix or UNCACHED_VERBS[verb]) then bindingCache[command] = binding end
     return binding
@@ -407,12 +408,19 @@ function ns.ShowBindingTooltip(owner, key, binding, isFallback)
     local setter = TOOLTIP_SETTERS[binding.kind]
     if setter then
         setter(GameTooltip, binding.value)
+        GameTooltip_AddBlankLineToTooltip(GameTooltip)
     else
         GameTooltip_SetTitle(GameTooltip, binding.name)
     end
-    GameTooltip_AddColoredLine(GameTooltip, key, GRAY_FONT_COLOR)
+    if binding.rank then
+        local rankColor = binding.highestRank and ORANGE_FONT_COLOR or GRAY_FONT_COLOR
+        GameTooltipTextRight1:SetText(("Rank %d"):format(binding.rank))
+        GameTooltipTextRight1:SetTextColor(rankColor:GetRGB())
+        GameTooltipTextRight1:Show()
+    end
+    GameTooltip:AddDoubleLine("Key", key, GRAY_FONT_COLOR.r, GRAY_FONT_COLOR.g, GRAY_FONT_COLOR.b, HIGHLIGHT_FONT_COLOR:GetRGB())
     if binding.highestRank then
-        GameTooltip_AddColoredLine(GameTooltip, ("Highest known: Rank %d"):format(binding.highestRank), GRAY_FONT_COLOR)
+        GameTooltip_AddColoredLine(GameTooltip, ("Rank %d is known: this key casts a lower rank."):format(binding.highestRank), ORANGE_FONT_COLOR, true)
     end
     if binding.kind == "command" and not (binding.icon or binding.atlas) then
         GameTooltip_AddDisabledLine(GameTooltip, binding.command)
